@@ -1,10 +1,53 @@
+import argparse
+import csv
+import json
 import os
 from pdf_processor import extract_text_from_pdf, find_citations_in_text
 from source_parser import parse_source_list
 from comparator import compare_sources
 
-def main():
+def format_page_ranges(pages):
+    """Group consecutive page numbers into human-readable ranges."""
+    if not pages:
+        return []
+    sorted_pages = sorted(set(pages))
+    groups = []
+    start = sorted_pages[0]
+    end = sorted_pages[0]
+
+    def _flush(s, e):
+        if e - s >= 2:
+            groups.append(f"pages {s}-{e}")
+        elif s == e:
+            groups.append(f"page {s}")
+        else:
+            groups.append(f"pages {s}, {e}")
+
+    for page in sorted_pages[1:]:
+        if page == end + 1:
+            end = page
+        else:
+            _flush(start, end)
+            start = page
+            end = page
+    _flush(start, end)
+    return groups
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description="Compare citations in a PDF against a bibliography file.")
+    parser.add_argument("--pdf", help="Path to the PDF file.")
+    parser.add_argument("--sources", help="Path to the source list file (.txt, .bib, .ris, or .json).")
+    parser.add_argument("--output", help="Path to the output report file.")
+    parser.add_argument("--format", choices=["txt", "json", "csv"], default="txt", help="Output format (default: txt).")
+    parser.add_argument("--exclude-references", action="store_true", help="Stop scanning once a References/Bibliography page heading is reached.")
+    parser.add_argument("--non-interactive", action="store_true", help="Fail instead of prompting for missing paths.")
+    return parser.parse_args(argv)
+
+
+def main(argv=None):
     """Main function to run the application."""
+    args = parse_args(argv)
     script_dir = os.path.dirname(os.path.abspath(__file__))
     project_root = os.path.abspath(os.path.join(script_dir, os.pardir))
     paths_file = os.path.join(project_root, "data", "paths.txt")
@@ -12,34 +55,39 @@ def main():
     # Ensure the data directory exists
     data_dir = os.path.dirname(paths_file)
     os.makedirs(data_dir, exist_ok=True)
-    pdf_path = None
-    source_file_path = None
+    pdf_path = args.pdf
+    source_file_path = args.sources
 
-    # Try to read paths from file
-    try:
-        with open(paths_file, 'r') as f:
-            lines = f.readlines()
-            if len(lines) >= 2:
-                pdf_path = lines[0].strip()
-                source_file_path = lines[1].strip()
-                print(f"Using paths from {paths_file}:")
-                print(f"  PDF Path: {pdf_path}")
-                print(f"  Source List Path: {source_file_path}")
-            else:
-                print(f"{paths_file} found but does not contain both paths. Prompting user.")
-    except FileNotFoundError:
-        print(f"{paths_file} not found. Prompting user for paths.")
-    except Exception as e:
-        print(f"An error occurred while reading {paths_file}: {e}. Prompting user.")
-
-    # If paths not found in file, prompt user
+    # Try to read paths from file if not passed via CLI
     if pdf_path is None or source_file_path is None:
-        pdf_path = input("Enter the absolute path to your PDF file: ")
-        source_file_path = input("Enter the absolute path to your source list file: ")
+        try:
+            with open(paths_file, 'r', encoding='utf-8') as f:
+                lines = f.readlines()
+                if len(lines) >= 2:
+                    pdf_path = pdf_path or lines[0].strip()
+                    source_file_path = source_file_path or lines[1].strip()
+                    print(f"Using paths from {paths_file}:")
+                    print(f"  PDF Path: {pdf_path}")
+                    print(f"  Source List Path: {source_file_path}")
+                else:
+                    print(f"{paths_file} found but does not contain both paths.")
+        except FileNotFoundError:
+            if not args.non_interactive:
+                print(f"{paths_file} not found. Prompting user for paths.")
+        except Exception as e:
+            print(f"An error occurred while reading {paths_file}: {e}.")
+
+    # If paths still missing, prompt user or exit in non-interactive mode
+    if pdf_path is None or source_file_path is None:
+        if args.non_interactive:
+            print("Error: --pdf and --sources are required in --non-interactive mode.")
+            return
+        pdf_path = pdf_path or input("Enter the absolute path to your PDF file: ")
+        source_file_path = source_file_path or input("Enter the absolute path to your source list file: ")
 
         # Save paths to file for future use
         try:
-            with open(paths_file, 'w') as f:
+            with open(paths_file, 'w', encoding='utf-8') as f:
                 f.write(f"{pdf_path}\n")
                 f.write(f"{source_file_path}\n")
             print(f"Paths saved to {paths_file} for future use.")
@@ -50,7 +98,10 @@ def main():
     if pdf_text_pages is None:
         return # Exit if PDF text extraction failed
 
-    pdf_citations, ieee_citations = find_citations_in_text(pdf_text_pages)
+    pdf_citations, ieee_citations = find_citations_in_text(
+        pdf_text_pages,
+        exclude_references=args.exclude_references,
+    )
     user_sources = parse_source_list(source_file_path)
     found_sources, not_found_sources, pdf_only_citations = compare_sources(pdf_citations, user_sources)
 
@@ -64,38 +115,14 @@ def main():
     for _, page_num in ieee_citations:
         cited_pages.add(page_num)
 
-    # Determine pages without citations
+    # Determine pages without citations and group consecutive pages
     uncited_pages = sorted(list(all_pages - cited_pages))
-
-    # Group consecutive uncited pages
-    grouped_uncited_pages = []
-    if uncited_pages:
-        start = uncited_pages[0]
-        end = uncited_pages[0]
-        for i in range(1, len(uncited_pages)):
-            if uncited_pages[i] == end + 1:
-                end = uncited_pages[i]
-            else:
-                if end - start >= 3:
-                    grouped_uncited_pages.append(f"pages {start}-{end}")
-                elif start == end:
-                    grouped_uncited_pages.append(f"page {start}")
-                else:
-                    grouped_uncited_pages.append(f"pages {start}, {end}")
-                start = uncited_pages[i]
-                end = uncited_pages[i]
-        # Add the last group
-        if end - start >= 3:
-            grouped_uncited_pages.append(f"pages {start}-{end}")
-        elif start == end:
-            grouped_uncited_pages.append(f"page {start}")
-        else:
-            grouped_uncited_pages.append(f"pages {start}, {end}")
+    grouped_uncited_pages = format_page_ranges(uncited_pages)
 
     # Sort the lists for consistent output
-    found_sources.sort(key=lambda x: x[1][0] if x[1] else '') # Sort by first page number
+    found_sources.sort(key=lambda x: x[1][0] if x[1] else float('inf')) # Sort by first page number
     not_found_sources.sort() # Sort by citation string
-    pdf_only_citations.sort(key=lambda x: x[1][0] if x[1] else '') # Sort by first page number
+    pdf_only_citations.sort(key=lambda x: x[1][0] if x[1] else float('inf')) # Sort by first page number
 
     # Sort IEEE citations by page number
     ieee_citations.sort(key=lambda x: x[1])
@@ -154,10 +181,33 @@ def main():
         output_content.append("No entry")
 
     # Write output to file
-    result_file_path = os.path.join("data", "result.txt")
+    default_ext = args.format
+    result_file_path = args.output or os.path.join(project_root, "data", f"result.{default_ext}")
     try:
-        with open(result_file_path, 'w', encoding='utf-8') as f:
-            f.write("\n".join(output_content))
+        os.makedirs(os.path.dirname(os.path.abspath(result_file_path)), exist_ok=True)
+        if args.format == "json":
+            payload = {
+                "both": [{"citation": s, "pages": p} for s, p in found_sources],
+                "list_only": not_found_sources,
+                "pdf_only": [{"citation": c, "pages": p} for c, p in pdf_only_citations],
+                "citation_free_pages": grouped_uncited_pages,
+                "ieee_citations": [{"citation": c, "page": p} for c, p in ieee_citations],
+            }
+            with open(result_file_path, 'w', encoding='utf-8') as f:
+                json.dump(payload, f, indent=2, ensure_ascii=False)
+        elif args.format == "csv":
+            with open(result_file_path, 'w', encoding='utf-8', newline='') as f:
+                writer = csv.writer(f)
+                writer.writerow(["category", "citation", "pages"])
+                for s, p in found_sources:
+                    writer.writerow(["both", s, ",".join(map(str, p))])
+                for s in not_found_sources:
+                    writer.writerow(["list_only", s, ""])
+                for c, p in pdf_only_citations:
+                    writer.writerow(["pdf_only", c, ",".join(map(str, p))])
+        else:
+            with open(result_file_path, 'w', encoding='utf-8') as f:
+                f.write("\n".join(output_content))
         print(f"\nResults saved to {result_file_path}")
     except Exception as e:
         print(f"Error saving results to {result_file_path}: {e}")

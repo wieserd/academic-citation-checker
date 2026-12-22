@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.pytest_cache/
+
+# Local runtime data
+data/paths.txt
+data/result.txt
+data/result.json
+data/result.csv
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
