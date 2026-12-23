@@ -1,4 +1,4 @@
-![PDF Citation Checker](assets/header.jpg)
+![PDF Citation Checker](assets/terminal-header.jpg)
 
 # PDF Citation Checker
 
